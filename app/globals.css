@@ -1,0 +1,48 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@theme inline {
+  --font-sans: var(--font-sans), "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-pixel: var(--font-pixel), "Pixelify Sans", monospace;
+  --font-mono: var(--font-mono), "JetBrains Mono", monospace;
+}
+
+@layer utilities {
+  .bg-pixel-grid {
+    background-color: #FAFAFC;
+    background-image:
+      linear-gradient(to right, rgba(20, 20, 22, 0.04) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(20, 20, 22, 0.04) 1px, transparent 1px);
+    background-size: 20px 20px;
+  }
+
+  .pixelated {
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+  }
+
+  .font-pixel {
+    font-family: var(--font-pixel), "Pixelify Sans", monospace;
+  }
+
+  .pixel-box-shadow {
+    box-shadow: 4px 4px 0px #2E091D;
+  }
+
+  .pixel-box-shadow-sm {
+    box-shadow: 3px 3px 0px #2E091D;
+  }
+
+  .pixel-box-shadow-pink {
+    box-shadow: 4px 4px 0px #FF389C;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

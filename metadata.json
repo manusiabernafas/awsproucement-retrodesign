@@ -1,0 +1,6 @@
+{
+  "name": "Awsproucement",
+  "description": "Sistem Procurement & CMS Berbahasa Indonesia dengan AI Procurement Agent dan Export Laporan Excel (.xlsx).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
