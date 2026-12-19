@@ -80,7 +80,7 @@ export function FeatureCardsSection({
                     <h3 className="text-base sm:text-lg font-bold text-[#141416] leading-snug">
                       {feat.title}
                     </h3>
-                    <p className="mt-1.5 text-sm text-[#5C5F66] leading-relaxed line-clamp-2">
+                    <p className="mt-1.5 text-sm text-[#5C5F66] leading-relaxed">
                       {feat.description}
                     </p>
                   </div>

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AIDraftItem,
   CatalogItem,
@@ -28,30 +28,12 @@ import { PRFormSection } from '@/components/PRFormSection';
 import { CMSWorkspace } from '@/components/CMSWorkspace';
 import { PixelMascotMini, SteppedPixelDivider } from '@/components/PixelArt';
 
-const STORAGE_KEYS = {
-  prs: 'awsproucement_prs_v1',
-  vendors: 'awsproucement_vendors_v1',
-  catalog: 'awsproucement_catalog_v1',
-  budgets: 'awsproucement_budgets_v1',
-};
-
-function readStorage<T>(key: string, fallback: T): T {
-  if (typeof window === 'undefined') return fallback;
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (!raw) return fallback;
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
-
 export default function HomePage() {
   const [prs, setPrs] = useState<ProcurementRequest[]>(INITIAL_PRS);
   const [vendors, setVendors] = useState<VendorItem[]>(INITIAL_VENDORS);
   const [catalog, setCatalog] = useState<CatalogItem[]>(INITIAL_CATALOG);
   const [budgets, setBudgets] = useState<DivisionBudget[]>(INITIAL_BUDGETS);
-  const [hydrated, setHydrated] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   const [activeCMSTab, setActiveCMSTab] = useState<CMSTabKey>('transaksi');
   const [editingPR, setEditingPR] = useState<ProcurementRequest | null>(null);
@@ -59,70 +41,35 @@ export default function HomePage() {
   const [catalogSeed, setCatalogSeed] = useState<CatalogItem | null>(null);
   const [formKey, setFormKey] = useState(0);
 
-  // Hydrate from localStorage on mount without synchronous setState in effect body
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setPrs(readStorage<ProcurementRequest[]>(STORAGE_KEYS.prs, INITIAL_PRS));
-      setVendors(
-        readStorage<VendorItem[]>(STORAGE_KEYS.vendors, INITIAL_VENDORS)
-      );
-      setCatalog(
-        readStorage<CatalogItem[]>(STORAGE_KEYS.catalog, INITIAL_CATALOG)
-      );
-      setBudgets(
-        readStorage<DivisionBudget[]>(STORAGE_KEYS.budgets, INITIAL_BUDGETS)
-      );
-      setHydrated(true);
+  // Load initial state from SQLite database API
+  const fetchDbState = useCallback(async () => {
+    try {
+      const res = await fetch('/api/state', { cache: 'no-store' });
+      if (!res.ok) {
+        throw new Error('Gagal memuat data dari database SQLite.');
+      }
+      const data = await res.json();
+      if (Array.isArray(data.prs)) setPrs(data.prs);
+      if (Array.isArray(data.vendors)) setVendors(data.vendors);
+      if (Array.isArray(data.catalog)) setCatalog(data.catalog);
+      if (Array.isArray(data.budgets)) setBudgets(data.budgets);
+      setSyncError(null);
       setFormKey((k) => k + 1);
-    }, 0);
-    return () => window.clearTimeout(timer);
+    } catch (err) {
+      setSyncError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal terhubung ke database SQLite.'
+      );
+    }
   }, []);
 
-  // Auto-save to localStorage
   useEffect(() => {
-    if (!hydrated) return;
-    try {
-      window.localStorage.setItem(STORAGE_KEYS.prs, JSON.stringify(prs));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [prs, hydrated]);
-
-  useEffect(() => {
-    if (!hydrated) return;
-    try {
-      window.localStorage.setItem(
-        STORAGE_KEYS.vendors,
-        JSON.stringify(vendors)
-      );
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [vendors, hydrated]);
-
-  useEffect(() => {
-    if (!hydrated) return;
-    try {
-      window.localStorage.setItem(
-        STORAGE_KEYS.catalog,
-        JSON.stringify(catalog)
-      );
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [catalog, hydrated]);
-
-  useEffect(() => {
-    if (!hydrated) return;
-    try {
-      window.localStorage.setItem(
-        STORAGE_KEYS.budgets,
-        JSON.stringify(budgets)
-      );
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [budgets, hydrated]);
+    const timer = window.setTimeout(() => {
+      void fetchDbState();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [fetchDbState]);
 
   function scrollToSection(sectionId: string) {
     const el = document.getElementById(sectionId);
@@ -131,15 +78,14 @@ export default function HomePage() {
     }
   }
 
-  function handleSaveAIDraftItems(items: AIDraftItem[]) {
-    setPrs((prev) => {
-      const updated = [...prev];
+  async function handleSaveAIDraftItems(items: AIDraftItem[]) {
+    try {
+      const tempList = [...prs];
       const today = getTodayISO();
-      for (const item of items) {
-        const nextPrNumber = generateNextPRNumber(updated);
-        updated.unshift({
-          id: `pr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          prNumber: nextPrNumber,
+      const payloadItems = items.map((item) => {
+        const prNumber = generateNextPRNumber(tempList);
+        const entry = {
+          prNumber,
           date: today,
           requester: 'Draf AI Agent',
           division: item.division,
@@ -149,12 +95,28 @@ export default function HomePage() {
           qty: item.qty,
           unitPrice: item.unitPrice,
           notes: item.notes,
-          status: 'Menunggu Persetujuan',
-        });
-      }
-      return updated;
-    });
-    setActiveCMSTab('transaksi');
+          status: 'Menunggu Persetujuan' as PRStatus,
+        };
+        tempList.unshift({ ...entry, id: `tmp-${tempList.length}` });
+        return entry;
+      });
+
+      const res = await fetch('/api/prs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: payloadItems }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Gagal menyimpan draf AI.');
+      if (Array.isArray(data.prs)) setPrs(data.prs);
+      setSyncError(null);
+      setActiveCMSTab('transaksi');
+      setFormKey((k) => k + 1);
+    } catch (err) {
+      setSyncError(
+        err instanceof Error ? err.message : 'Gagal menyimpan draf AI.'
+      );
+    }
   }
 
   function handleOpenDraftInForm(item: AIDraftItem) {
@@ -165,26 +127,50 @@ export default function HomePage() {
     scrollToSection('ajukan-pr');
   }
 
-  function handleSavePR(
+  async function handleSavePR(
     data: Omit<ProcurementRequest, 'id'>,
     existingId?: string
   ) {
-    if (existingId) {
-      setPrs((prev) =>
-        prev.map((p) => (p.id === existingId ? { ...data, id: existingId } : p))
+    try {
+      const url = existingId ? `/api/prs/${encodeURIComponent(existingId)}` : '/api/prs';
+      const method = existingId ? 'PUT' : 'POST';
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.error || 'Gagal menyimpan data PR.');
+      if (Array.isArray(json.prs)) setPrs(json.prs);
+      if (existingId) setEditingPR(null);
+      setSyncError(null);
+    } catch (err) {
+      setSyncError(
+        err instanceof Error ? err.message : 'Gagal menyimpan data PR.'
       );
-      setEditingPR(null);
-    } else {
-      const newPR: ProcurementRequest = {
-        ...data,
-        id: `pr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      };
-      setPrs((prev) => [newPR, ...prev]);
     }
   }
 
-  function handleUpdatePRStatus(id: string, status: PRStatus) {
+  async function handleUpdatePRStatus(id: string, status: PRStatus) {
     setPrs((prev) => prev.map((p) => (p.id === id ? { ...p, status } : p)));
+    try {
+      const res = await fetch(`/api/prs/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json?.error || 'Gagal memperbarui status PR.');
+      }
+      if (Array.isArray(json.prs)) setPrs(json.prs);
+      setSyncError(null);
+    } catch (err) {
+      setSyncError(
+        err instanceof Error ? err.message : 'Gagal memperbarui status PR.'
+      );
+      void fetchDbState();
+    }
   }
 
   function handleEditPR(pr: ProcurementRequest) {
@@ -195,61 +181,107 @@ export default function HomePage() {
     scrollToSection('ajukan-pr');
   }
 
-  function handleDeletePR(id: string) {
-    setPrs((prev) => prev.filter((p) => p.id !== id));
-    if (editingPR?.id === id) {
-      setEditingPR(null);
+  async function handleDeletePR(id: string) {
+    try {
+      const res = await fetch(`/api/prs/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.error || 'Gagal menghapus PR.');
+      if (Array.isArray(json.prs)) setPrs(json.prs);
+      if (editingPR?.id === id) setEditingPR(null);
+      setSyncError(null);
+    } catch (err) {
+      setSyncError(
+        err instanceof Error ? err.message : 'Gagal menghapus data PR.'
+      );
     }
   }
 
-  function handleSaveVendor(
+  async function handleSaveVendor(
     vendorData: Omit<VendorItem, 'id'>,
     existingId?: string
   ) {
-    if (existingId) {
-      setVendors((prev) =>
-        prev.map((v) =>
-          v.id === existingId ? { ...vendorData, id: existingId } : v
-        )
+    try {
+      const url = existingId
+        ? `/api/vendors/${encodeURIComponent(existingId)}`
+        : '/api/vendors';
+      const method = existingId ? 'PUT' : 'POST';
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(vendorData),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.error || 'Gagal menyimpan vendor.');
+      if (Array.isArray(json.vendors)) setVendors(json.vendors);
+      setSyncError(null);
+    } catch (err) {
+      setSyncError(
+        err instanceof Error ? err.message : 'Gagal menyimpan vendor.'
       );
-    } else {
-      setVendors((prev) => [
-        ...prev,
-        {
-          ...vendorData,
-          id: `vnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        },
-      ]);
     }
   }
 
-  function handleDeleteVendor(id: string) {
-    setVendors((prev) => prev.filter((v) => v.id !== id));
+  async function handleDeleteVendor(id: string) {
+    try {
+      const res = await fetch(`/api/vendors/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.error || 'Gagal menghapus vendor.');
+      if (Array.isArray(json.vendors)) setVendors(json.vendors);
+      setSyncError(null);
+    } catch (err) {
+      setSyncError(
+        err instanceof Error ? err.message : 'Gagal menghapus vendor.'
+      );
+    }
   }
 
-  function handleSaveCatalogItem(
+  async function handleSaveCatalogItem(
     itemData: Omit<CatalogItem, 'id'>,
     existingId?: string
   ) {
-    if (existingId) {
-      setCatalog((prev) =>
-        prev.map((c) =>
-          c.id === existingId ? { ...itemData, id: existingId } : c
-        )
+    try {
+      const url = existingId
+        ? `/api/catalog/${encodeURIComponent(existingId)}`
+        : '/api/catalog';
+      const method = existingId ? 'PUT' : 'POST';
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(itemData),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json?.error || 'Gagal menyimpan item katalog.');
+      }
+      if (Array.isArray(json.catalog)) setCatalog(json.catalog);
+      setSyncError(null);
+    } catch (err) {
+      setSyncError(
+        err instanceof Error ? err.message : 'Gagal menyimpan item katalog.'
       );
-    } else {
-      setCatalog((prev) => [
-        ...prev,
-        {
-          ...itemData,
-          id: `cat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        },
-      ]);
     }
   }
 
-  function handleDeleteCatalogItem(id: string) {
-    setCatalog((prev) => prev.filter((c) => c.id !== id));
+  async function handleDeleteCatalogItem(id: string) {
+    try {
+      const res = await fetch(`/api/catalog/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json?.error || 'Gagal menghapus item katalog.');
+      }
+      if (Array.isArray(json.catalog)) setCatalog(json.catalog);
+      setSyncError(null);
+    } catch (err) {
+      setSyncError(
+        err instanceof Error ? err.message : 'Gagal menghapus item katalog.'
+      );
+    }
   }
 
   function handleUseCatalogItem(item: CatalogItem) {
@@ -260,21 +292,47 @@ export default function HomePage() {
     scrollToSection('ajukan-pr');
   }
 
-  function handleUpdateBudget(division: Division, limit: number) {
-    setBudgets((prev) =>
-      prev.map((b) => (b.division === division ? { ...b, limit } : b))
-    );
+  async function handleUpdateBudget(division: Division, limit: number) {
+    try {
+      const res = await fetch('/api/budgets', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ division, limit }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json?.error || 'Gagal menyimpan pagu anggaran.');
+      }
+      if (Array.isArray(json.budgets)) setBudgets(json.budgets);
+      setSyncError(null);
+    } catch (err) {
+      setSyncError(
+        err instanceof Error ? err.message : 'Gagal menyimpan pagu anggaran.'
+      );
+    }
   }
 
-  function handleResetSampleData() {
-    setPrs(INITIAL_PRS);
-    setVendors(INITIAL_VENDORS);
-    setCatalog(INITIAL_CATALOG);
-    setBudgets(INITIAL_BUDGETS);
-    setEditingPR(null);
-    setDraftSeed(null);
-    setCatalogSeed(null);
-    setFormKey((k) => k + 1);
+  async function handleResetSampleData() {
+    try {
+      const res = await fetch('/api/reset', { method: 'POST' });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json?.error || 'Gagal mereset data contoh.');
+      }
+      if (Array.isArray(json.prs)) setPrs(json.prs);
+      if (Array.isArray(json.vendors)) setVendors(json.vendors);
+      if (Array.isArray(json.catalog)) setCatalog(json.catalog);
+      if (Array.isArray(json.budgets)) setBudgets(json.budgets);
+      setEditingPR(null);
+      setDraftSeed(null);
+      setCatalogSeed(null);
+      setSyncError(null);
+      setFormKey((k) => k + 1);
+    } catch (err) {
+      setSyncError(
+        err instanceof Error ? err.message : 'Gagal mereset data contoh.'
+      );
+    }
   }
 
   function handleFeatureSelect(target: 'ai' | CMSTabKey) {
@@ -294,9 +352,28 @@ export default function HomePage() {
         onNavigate={scrollToSection}
         onCreateNewPR={() => {
           setEditingPR(null);
+          setDraftSeed(null);
+          setCatalogSeed(null);
+          setFormKey((k) => k + 1);
           scrollToSection('ajukan-pr');
         }}
       />
+
+      {syncError && (
+        <div
+          role="alert"
+          className="bg-red-50 border-b border-red-200 px-4 py-2.5 text-center text-xs sm:text-sm text-red-700"
+        >
+          <span>{syncError}</span>{' '}
+          <button
+            type="button"
+            onClick={() => void fetchDbState()}
+            className="font-semibold underline ml-2 cursor-pointer"
+          >
+            Muat Ulang
+          </button>
+        </div>
+      )}
 
       <main className="flex-1">
         <HeroAndAI
@@ -318,7 +395,10 @@ export default function HomePage() {
           draftSeed={draftSeed}
           catalogSeed={catalogSeed}
           onSavePR={handleSavePR}
-          onCancelEdit={() => setEditingPR(null)}
+          onCancelEdit={() => {
+            setEditingPR(null);
+            setFormKey((k) => k + 1);
+          }}
           onClearSeeds={() => {
             setDraftSeed(null);
             setCatalogSeed(null);
@@ -396,7 +476,7 @@ export default function HomePage() {
           </div>
 
           <p className="text-xs sm:text-sm text-[#FFF0F7]">
-            © 2026 Awsproucement · Sistem Procurement &amp; CMS
+            © 2026 Awsproucement · Sistem Procurement &amp; CMS (SQLite)
           </p>
         </div>
       </footer>
